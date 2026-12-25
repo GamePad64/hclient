@@ -864,163 +864,6 @@ impl TlsConnect for Rustls {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Manually mutation-tested (see the task report): temporarily
-    // reverting `normalize_protocol_version`/`normalize_cipher_suite` to
-    // `format!("{v:?}")`/`format!("{:?}", s.suite())` turns exactly these
-    // two tests red — `TLSv1_3`/`TLS13_AES_128_GCM_SHA256` don't match the
-    // expected `TLSv1.3`/`TLS_AES_128_GCM_SHA256`.
-
-    #[test]
-    fn protocol_version_is_dotted_not_underscored() {
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_3).as_deref(),
-            Some("TLSv1.3"),
-            "rustls's Debug prints TLSv1_3 (underscore) — the registry form is dotted"
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_2).as_deref(),
-            Some("TLSv1.2")
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_1).as_deref(),
-            Some("TLSv1.1")
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_0).as_deref(),
-            Some("TLSv1.0")
-        );
-    }
-
-    #[test]
-    fn protocol_version_outside_tls_family_is_none_not_a_guess() {
-        // Neither SSL, nor DTLS, nor an unrecognized ordinal — the rustls
-        // client never negotiates any of these; the arm guards the
-        // `#[non_exhaustive]` enum against a future extension, not a case
-        // observed today.
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::SSLv3),
-            None
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::Unknown(0xABCD)),
-            None
-        );
-    }
-
-    #[test]
-    fn cipher_suite_strips_the_tls13_version_infix() {
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::TLS13_AES_128_GCM_SHA256).as_deref(),
-            Some("TLS_AES_128_GCM_SHA256"),
-            "rustls's Debug prints TLS13_AES_128_GCM_SHA256 — the IANA registry name has no version infix"
-        );
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256).as_deref(),
-            Some("TLS_CHACHA20_POLY1305_SHA256")
-        );
-    }
-
-    #[test]
-    fn cipher_suite_tls12_name_already_matches_iana_unchanged() {
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
-                .as_deref(),
-            Some("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
-        );
-    }
-
-    #[test]
-    fn cipher_suite_unrecognised_by_the_provider_is_none_not_debug_passthrough() {
-        // `CipherSuite::Unknown(_)` is a variant with no registry name at
-        // all; `Debug` would print `CipherSuite(0x9999)`, which is
-        // neither a valid IANA name nor an honest `None`.
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::Unknown(0x9999)),
-            None
-        );
-    }
-
-    /// **The TCP half of the session-resumption seam reaches the config
-    /// this connector hands out.**
-    ///
-    /// In here rather than in `tests/session_store.rs` because
-    /// `config_for` is private: what the seam promises is that the store
-    /// a caller installed is the one rustls consults, and the only public
-    /// route to that is a real handshake. The QUIC half's assertion *is*
-    /// an integration test, because `quic_client_config` is on the public
-    /// trait — so between them both halves are asserted from wherever
-    /// they are reachable.
-    #[test]
-    fn the_tcp_path_uses_the_store_the_caller_installed() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        #[derive(Debug, Default)]
-        struct Counting(Arc<AtomicUsize>);
-        impl rustls::client::ClientSessionStore for Counting {
-            fn set_kx_hint(
-                &self,
-                _: rustls::pki_types::ServerName<'static>,
-                _: rustls::NamedGroup,
-            ) {
-            }
-            fn kx_hint(&self, _: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                None
-            }
-            fn set_tls12_session(
-                &self,
-                _: rustls::pki_types::ServerName<'static>,
-                _: rustls::client::Tls12ClientSessionValue,
-            ) {
-            }
-            fn tls12_session(
-                &self,
-                _: &rustls::pki_types::ServerName<'_>,
-            ) -> Option<rustls::client::Tls12ClientSessionValue> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                None
-            }
-            fn remove_tls12_session(&self, _: &rustls::pki_types::ServerName<'_>) {}
-            fn insert_tls13_ticket(
-                &self,
-                _: rustls::pki_types::ServerName<'static>,
-                _: rustls::client::Tls13ClientSessionValue,
-            ) {
-            }
-            fn take_tls13_ticket(
-                &self,
-                _: &rustls::pki_types::ServerName<'_>,
-            ) -> Option<rustls::client::Tls13ClientSessionValue> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                None
-            }
-        }
-
-        let asked = Arc::new(AtomicUsize::new(0));
-        // `from_config` rather than a trust-store constructor: both of
-        // those need a feature, and this test is about the store.
-        let c = Rustls::from_config(Arc::new(
-            rustls::ClientConfig::builder()
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_no_client_auth(),
-        ))
-        .with_session_store(Arc::new(Counting(Arc::clone(&asked))));
-
-        let cfg = c.config_for(&[], None).expect("a config for no ALPN");
-        let name = rustls::pki_types::ServerName::try_from("example.com").expect("a name");
-        let _ = rustls::ClientConnection::new(cfg, name).expect("a client connection");
-
-        assert!(
-            asked.load(Ordering::Relaxed) >= 1,
-            "the handshake consulted the caller's store rather than a default"
-        );
-    }
-}
-
 /// [`Rustls`]'s handshake, as a type.
 ///
 /// # Why this is not an `async fn`
@@ -1235,5 +1078,162 @@ impl Rustls {
         unreachable!(
             "`Rustls::with_webpki_roots` has an unsatisfiable bound; no call to it compiles"
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Manually mutation-tested (see the task report): temporarily
+    // reverting `normalize_protocol_version`/`normalize_cipher_suite` to
+    // `format!("{v:?}")`/`format!("{:?}", s.suite())` turns exactly these
+    // two tests red — `TLSv1_3`/`TLS13_AES_128_GCM_SHA256` don't match the
+    // expected `TLSv1.3`/`TLS_AES_128_GCM_SHA256`.
+
+    #[test]
+    fn protocol_version_is_dotted_not_underscored() {
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_3).as_deref(),
+            Some("TLSv1.3"),
+            "rustls's Debug prints TLSv1_3 (underscore) — the registry form is dotted"
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_2).as_deref(),
+            Some("TLSv1.2")
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_1).as_deref(),
+            Some("TLSv1.1")
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_0).as_deref(),
+            Some("TLSv1.0")
+        );
+    }
+
+    #[test]
+    fn protocol_version_outside_tls_family_is_none_not_a_guess() {
+        // Neither SSL, nor DTLS, nor an unrecognized ordinal — the rustls
+        // client never negotiates any of these; the arm guards the
+        // `#[non_exhaustive]` enum against a future extension, not a case
+        // observed today.
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::SSLv3),
+            None
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::Unknown(0xABCD)),
+            None
+        );
+    }
+
+    #[test]
+    fn cipher_suite_strips_the_tls13_version_infix() {
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::TLS13_AES_128_GCM_SHA256).as_deref(),
+            Some("TLS_AES_128_GCM_SHA256"),
+            "rustls's Debug prints TLS13_AES_128_GCM_SHA256 — the IANA registry name has no version infix"
+        );
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256).as_deref(),
+            Some("TLS_CHACHA20_POLY1305_SHA256")
+        );
+    }
+
+    #[test]
+    fn cipher_suite_tls12_name_already_matches_iana_unchanged() {
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
+                .as_deref(),
+            Some("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
+        );
+    }
+
+    #[test]
+    fn cipher_suite_unrecognised_by_the_provider_is_none_not_debug_passthrough() {
+        // `CipherSuite::Unknown(_)` is a variant with no registry name at
+        // all; `Debug` would print `CipherSuite(0x9999)`, which is
+        // neither a valid IANA name nor an honest `None`.
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::Unknown(0x9999)),
+            None
+        );
+    }
+
+    /// **The TCP half of the session-resumption seam reaches the config
+    /// this connector hands out.**
+    ///
+    /// In here rather than in `tests/session_store.rs` because
+    /// `config_for` is private: what the seam promises is that the store
+    /// a caller installed is the one rustls consults, and the only public
+    /// route to that is a real handshake. The QUIC half's assertion *is*
+    /// an integration test, because `quic_client_config` is on the public
+    /// trait — so between them both halves are asserted from wherever
+    /// they are reachable.
+    #[test]
+    fn the_tcp_path_uses_the_store_the_caller_installed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug, Default)]
+        struct Counting(Arc<AtomicUsize>);
+        impl rustls::client::ClientSessionStore for Counting {
+            fn set_kx_hint(
+                &self,
+                _: rustls::pki_types::ServerName<'static>,
+                _: rustls::NamedGroup,
+            ) {
+            }
+            fn kx_hint(&self, _: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            fn set_tls12_session(
+                &self,
+                _: rustls::pki_types::ServerName<'static>,
+                _: rustls::client::Tls12ClientSessionValue,
+            ) {
+            }
+            fn tls12_session(
+                &self,
+                _: &rustls::pki_types::ServerName<'_>,
+            ) -> Option<rustls::client::Tls12ClientSessionValue> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            fn remove_tls12_session(&self, _: &rustls::pki_types::ServerName<'_>) {}
+            fn insert_tls13_ticket(
+                &self,
+                _: rustls::pki_types::ServerName<'static>,
+                _: rustls::client::Tls13ClientSessionValue,
+            ) {
+            }
+            fn take_tls13_ticket(
+                &self,
+                _: &rustls::pki_types::ServerName<'_>,
+            ) -> Option<rustls::client::Tls13ClientSessionValue> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        // `from_config` rather than a trust-store constructor: both of
+        // those need a feature, and this test is about the store.
+        let c = Rustls::from_config(Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth(),
+        ))
+        .with_session_store(Arc::new(Counting(Arc::clone(&asked))));
+
+        let cfg = c.config_for(&[], None).expect("a config for no ALPN");
+        let name = rustls::pki_types::ServerName::try_from("example.com").expect("a name");
+        let _ = rustls::ClientConnection::new(cfg, name).expect("a client connection");
+
+        assert!(
+            asked.load(Ordering::Relaxed) >= 1,
+            "the handshake consulted the caller's store rather than a default"
+        );
     }
 }
