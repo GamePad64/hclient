@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! The session-resumption seam, on both paths.
 //!
 //! `ClientSessionStore` is rustls' trait and its `ClientSessionMemoryCache`
@@ -73,7 +80,9 @@ impl rustls::client::ClientSessionStore for Counting {
 /// feature setting.
 fn connector() -> Rustls {
     Rustls::from_config(Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth(),
     ))
@@ -109,4 +118,12 @@ fn installing_a_quic_store_redraws_the_configuration_identity() {
         with.config_id(),
         "a connector with a different QUIC session store is a different configuration"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

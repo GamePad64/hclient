@@ -57,13 +57,18 @@ fn spawn_echo_server(alpn: Vec<Vec<u8>>) -> (SocketAddr, Vec<u8>) {
         .expect("self-signed certificate");
     let der = cert.cert.der().to_vec();
 
-    let mut cfg = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![der.clone().into()],
-            rustls_pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into()),
-        )
-        .expect("server config");
+    let mut cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        #[allow(deprecated, reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships")]
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![der.clone().into()],
+        rustls_pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into()),
+    )
+    .expect("server config");
     // Empty on the arm that tests "the peer chose nothing", which is a
     // different answer from "this backend cannot tell you" and is why the
     // test below asserts `None` there rather than skipping the case.

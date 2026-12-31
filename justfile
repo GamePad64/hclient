@@ -331,6 +331,39 @@ test-wasi:
 # native, and `HCLIENT_WASI_GUEST_TARGET` is what moves its guest — the
 # test asserts the artifact really is the target asked for.
 
+# The same wasi suite with the guest built for `wasm32-wasip3`, the target
+# that names the `wasi:http` 0.3 this crate already speaks. Nightly-only
+# (tier 3) and wasmtime 49 or later: under 47 the wasip3 guest traps
+# (`out of bounds memory access`) or hangs, measured on the live suite, so
+# an older host is refused by name rather than read as a crate defect.
+# The runner comes from `.cargo/config.toml`; the live file's host side is
+# native, and `HCLIENT_WASI_GUEST_TARGET` is what moves its guest — the
+# test asserts the artifact really is the target asked for.
+
+# A plain build gate for `wasm32-wasip3`, separate from `test-wasip3` and
+# runnable where wasmtime is not: `test-wasip3` refuses to run without
+# wasmtime >= 49 on PATH, which is right for the *live* suite and wrong for
+# compiling — a target that stopped building should go red on a machine with
+# no runtime installed, the same argument `check-targets` makes for the
+# other eight targets, none of which need a runner to be checked. Same
+# nightly guard as `test-wasip3`, same fail-closed marker.
+
+# the wasip3 guest compiles (nightly, no wasmtime needed)
+check-wasip3:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTUP_TOOLCHAIN=nightly
+    if ! rustc --version 2>/dev/null | grep -q nightly \
+      || ! rustup target list --installed 2>/dev/null | grep -qx wasm32-wasip3; then
+      if [ -n "${HCLIENT_REQUIRE_NIGHTLY:-}" ]; then
+        echo "::error::no nightly with wasm32-wasip3 here — RUSTUP_TOOLCHAIN did not take effect, or \`targets:\` did not install it"
+        exit 1
+      fi
+      echo "NOTICE: no nightly with wasm32-wasip3 — the wasip3 build check was skipped, not run."
+      exit 0
+    fi
+    cargo check -p hclient-wasi --target wasm32-wasip3 --all-targets --color never
+
 # the wasi suite with a wasm32-wasip3 guest (nightly, wasmtime >= 49)
 test-wasip3:
     #!/usr/bin/env bash

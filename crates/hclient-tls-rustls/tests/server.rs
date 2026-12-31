@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! A minimal TLS echo server on a self-signed certificate.
 //! Lives in dev-dependencies and never reaches the public dependency graph.
 
@@ -19,7 +26,9 @@ pub fn spawn_tls_echo() -> (SocketAddr, Vec<u8>) {
     let cert_der = cert.cert.der().to_vec();
     let key_der = cert.signing_key.serialize_der();
 
-    let cfg = rustls::ServerConfig::builder()
+    let cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![cert_der.clone().into()],
@@ -87,7 +96,9 @@ pub fn spawn_tls_pusher(n: usize) -> (SocketAddr, Vec<u8>) {
     let cert_der = cert.cert.der().to_vec();
     let key_der = cert.signing_key.serialize_der();
 
-    let cfg = rustls::ServerConfig::builder()
+    let cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![cert_der.clone().into()],
@@ -214,4 +225,12 @@ impl<S: futures_io::AsyncWrite + hclient_rt::Shutdown + Unpin> hyper::rt::Write 
     ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

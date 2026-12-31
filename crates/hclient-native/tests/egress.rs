@@ -639,7 +639,9 @@ fn identity() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
 /// than inferred from the request succeeding.
 fn tls_origin() -> (SocketAddr, CertificateDer<'static>, mpsc::Receiver<String>) {
     let (cert_der, key_der) = identity();
-    let mut cfg = rustls::ServerConfig::builder()
+    let mut cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der.clone()], key_der)
         .expect("the cert and key were made together");
@@ -804,7 +806,9 @@ fn an_external_filter_carries_https() {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert).expect("a DER certificate");
     let tls = hclient_tls_rustls::Rustls::from_config(Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ));
@@ -983,4 +987,12 @@ fn a_black_holed_external_relay_times_out_at_the_callers_bound() {
         "{err:?}"
     );
     assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

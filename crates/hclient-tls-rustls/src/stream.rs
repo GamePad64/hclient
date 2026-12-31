@@ -454,6 +454,14 @@ mod in_memory {
     //! worth having and also what keeps them from choosing *which* path is
     //! taken.
 
+    // `ClientConfig::builder()` / `ServerConfig::builder()` rely on the
+    // process default; this crate links exactly one provider (ring), so
+    // the deprecated constructor is still the honest shorthand here.
+    #![allow(
+        deprecated,
+        reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+    )]
+
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};

@@ -280,8 +280,120 @@ this file states three times over about `test-doc`, `test-no-default` and
 the rendered docs, met here from the fourth direction: **the check was
 right to disappear and the sentence about it was not.**
 
+**An invariant rule matches the name as written, and the import decides
+which name that is.** The `no-std-wall-clock-in-the-client` rule sat quiet
+over months of `src/`, then failed on a *test* in `cached.rs` that spelled
+`std::time::SystemTime::UNIX_EPOCH` — the first `SystemTime` in the crate
+to name std's rather than `web_time`'s — and the rule saw the qualified
+path in the `use` line, not the constant at the usage site. A gate that
+keys on spelling is exactly as fresh as the spelling: new code under
+`src/` carries `web_time::SystemTime` from its first line, and a
+`use std::time::...` six lines above a compliant-looking body is
+non-compliant. (`ast-grep` is the engine; it is on this host now, so the
+gate runs locally before a push, not only in CI.)
+
+**The chunked sweep is the whole-crate sweep with the file named, and
+both of its traps are spelling.** `cargo mutants --file client.rs` — a
+basename glob; `--file src/client.rs` matches nothing, because a glob
+with a slash matches the whole path — runs one file in its own
+scratch-isolated build dir, which is what makes per-file runs safe to
+run one after another in a session. Two shapes to know before reading
+its survivor list: `Found 0 mutants` exits **zero**, so a recipe looping
+over files fails closed on `tested == 0` rather than on a bad exit; and
+a mutant inside a `#[cfg]` arm `--all-features` still excludes is a
+survivor by construction — the cfg-excluded twin of a sibling arm
+accounted for most of `client.rs`'s survivors and killed none of anyone's
+time. The run's record, gaps closed and equivalent-survivor classes,
+lives in
+[`.notes/hclient-chunked-mutation-sweep.md`](.notes/hclient-chunked-mutation-sweep.md).
+
+**One boundary mutant survived its own test, and the test was the
+defect.** `LineStream` refuses when the *buffered total* exceeds
+`DEFAULT_MAX_LINE`; the first test pinning it fed one frame that filled
+the bound exactly — and passed under the `>` → `>=` mutant, because the
+check runs after push and drain, so a single frame never leaves the
+buffer sitting on the boundary for the guard to see. The rewrite is two
+frames: the first lands the buffer exactly on the bound and must live,
+the second proves the next byte dies. A boundary guard is killed by a
+test whose input *stops on the boundary*, not by one that jumps past it
+— a test that passes on both sides of the off-by-one pins nothing.
+
+**Rust 1.100's clippy promoted `map_unwrap_or`,** and the mechanical fix
+is `map_or_default` — sixteen `Option` and three `Result` sites across
+the workspace, all one shape. `cargo clippy --fix` needs
+`--allow-dirty --allow-no-vcs` when the lockfile is already modified,
+and rustfmt reflows the results, so the lint commit and its formatting
+land together.
+
+**hyper 1.13 moved a queued request's cause, and the contract held
+because it was typed.** Their dispatcher change
+([hyper#4222](https://github.com/hyperium/hyper/pull/4222)) drains a
+connection's queued send on shutdown, so the request that never left
+arrives at `hclient-native`'s `NotSent` arm with hyper's plain `canceled:
+connection closed` instead of through the `conn_done` arm where the
+typed `ConnectionEndedWithTheRequestQueued` was attached. The fix
+attaches the same typed cause in the `NotSent` arm under the same
+`conn_done` condition — verified by pinning hyper 1.12.0 and 1.13.0 in
+turn and watching the one test answer identically under both. The
+lesson is the seam's, not the patch's: a bisectable pin (`cargo update
+-p hyper --precise`) plus one wire-level assertion is the whole
+apparatus for holding a contract across an upstream minor release that
+reorganises its internals.
+
+**Two dependency-bump shapes met in one cycle, both cheap if you know
+them.** hickory-proto 0.26.4 changed `TXT::new` to the fallible
+`try_new`, whose parameter is `impl Iterator<Item: Into<Box<[u8]>>>` —
+a `Vec` is not accepted (not an `Iterator`), nor is an array
+(`[String; 1]` is `IntoIterator`, not `Iterator`); the working spelling
+is `std::iter::once(b"v=spf1".as_slice())`. And jiff's 0.2 → 1.0 major
+bump passed the whole workspace with **zero code changes** — the
+manifest string `"1"` and a lockfile resolve were the entire diff, which
+is what a library whose 1.0 kept its API looks like from a consumer.
+
+**Supply-chain advisories keep arriving as lock-only fixes.** Three
+cycles in a row (rustls-webpki/webpki-roots emSign churn,
+async-executor yank, `Url::origin()` stack overflow in
+RUSTSEC-2026-0592) resolved entirely inside the existing manifest pins
+via `cargo update -p <crate>`; no source changed in this workspace for
+any of them. The check is `cargo deny check advisories` before the
+suite — the advisory report names the version floor, and the lock is the
+only thing that has to move. When an advisory's fix *does* require a
+manifest bump (as the url one would have, had the pin been tighter),
+that is a release decision, not a lock decision — say so rather than
+quietly widening a pin.
+
 Browser tests: those go through `wasm-pack test --headless
 --chrome|--firefox` regardless, see the `browser` job.
+
+## TLS provider facts, measured while the PQC question was open
+
+NSA's PP-26-4956 (December 2026) advises immediate post-quantum
+transition, and the measured exposure here is: rustls ships X25519MLKEM768
+and ML-DSA **only under its `aws_lc_rs` provider**; `hclient-tls-rustls`
+pins ring, and ring 0.17 has no ML-KEM — so a default build of this
+workspace cannot negotiate a hybrid today. The ecosystem's direction
+(aws-lc-rs as rustls's default) and the owner's stated direction (aws-lc-rs
+default on native, rustls-rustcrypto kept as a second backend) are argued
+in full in the design spec in `.notes/superpowers/specs/`, which carries
+the measured facts any implementation will need:
+
+- **rustls resolves a process default only when exactly one of
+  `ring`/`aws_lc_rs` features is enabled graph-wide.** With both on,
+  `ClientConfig::builder()` panics with rustls's own
+  install-default message — and because feature unification is
+  graph-wide, the migration surface is not one manifest but the **14
+  `ring` feature declarations across 5 crates** that must move together.
+- The current call surface is exactly **two** `crypto::ring::
+  default_provider()` sites (lib and one test) — the single
+  provider-resolution helper the spec plans replaces both.
+- aws-lc-rs is native-only (CMake + bindgen); ring stays the provider on
+  `wasm32-unknown-unknown`, `wasm32-wasip*` and esp-idf, where the flip
+  is target-conditional in the manifest, not a `#[cfg]` in code.
+- rustls-rustcrypto (`RustCrypto/rustls-rustcrypto`, 0.1.0-pre.0) is
+  pure-Rust and `no_std`-friendly but pre-release, marked DO-NOT-USE-IN-
+  PRODUCTION, and its key-exchange groups are X25519/P-256/P-384 only —
+  **no ML-KEM**; hybrid EC+MLKEM is their open issue #143. Stage 2 of the
+  spec parks on that issue closing and the `-pre` suffix leaving.
 
 ## What's in the dependency graph
 

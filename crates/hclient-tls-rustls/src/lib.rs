@@ -542,7 +542,14 @@ impl Rustls {
     #[cfg(feature = "dangerous-insecure")]
     pub fn danger_accept_invalid_certs() -> Self {
         // The provider the config will use, so the signature checks that
-        // remain are the ones this build actually ships.
+        // remain are the ones this build actually ships. `default_provider()`
+        // is deprecated (no PQ support), but this is the fallback for builds
+        // where nothing was installed as the process default, and the ring
+        // suite is exactly what the rest of this crate ships.
+        #[allow(
+            deprecated,
+            reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+        )]
         let provider = rustls::crypto::CryptoProvider::get_default().map_or_else(
             || std::sync::Arc::new(rustls::crypto::ring::default_provider()),
             std::sync::Arc::clone,
@@ -567,11 +574,29 @@ impl Rustls {
     /// message — exists only when the feature is **off**, so it is named
     /// here rather than linked: this page is rendered with the feature on,
     /// where there is no such item to link to.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the linked ring provider does not support the default
+    /// protocol versions, which no rustls release has ever answered.
     #[cfg(feature = "webpki-roots")]
     pub fn with_webpki_roots() -> Self {
         let roots: rustls::RootCertStore = webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect();
+        // The ring provider this crate ships, explicitly: `builder()`
+        // (the process-default route) is deprecated, and it only works
+        // when exactly one provider is linked anyway.
+        #[allow(
+            deprecated,
+            reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+        )]
+        let provider = rustls::crypto::CryptoProvider::get_default().map_or_else(
+            || std::sync::Arc::new(rustls::crypto::ring::default_provider()),
+            std::sync::Arc::clone,
+        );
         Self::from_config(Arc::new(
-            rustls::ClientConfig::builder()
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("the ring provider supports the default protocol versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         ))
@@ -860,164 +885,68 @@ impl TlsConnect for Rustls {
             Ok(c) => c,
             Err(e) => return Handshaking::failed(Error::new(ErrorKind::Tls, e)),
         };
-        Handshaking::driving(TlsStream::new(io, conn))
-    }
-}
+        // Maintainer notes (not rendered):
+        //
+        // ACT, the first consumer to port onto this workspace, reported that
+        // calling the constructor without the feature produced an error whose
+        // *suggestion* pointed at `Rustls::from_config` — a correct name, and a
+        // far bigger detour than "turn the feature on".
+        /// The stand-in for [`Rustls::with_webpki_roots`] in a build without the
+        /// `webpki-roots` feature.
+        ///
+        /// Calling the constructor without the feature would otherwise produce
+        /// an error whose *suggestion* points at `Rustls::from_config` — a
+        /// correct name, and a far bigger detour than "turn the feature on". A
+        /// missing method has no way to say why it is missing, so rustc offers
+        /// the nearest name it can see, and the nearest name here is the
+        /// general-purpose escape hatch.
+        ///
+        /// This is [`crate::Rustls::with_webpki_roots`] existing anyway, with an
+        /// unsatisfiable bound carrying the message. Same shape as `hclient`'s
+        /// `Client::new()` under a build with no `default-transport`, and for the
+        /// same reason: **a name that is absent can only be guessed at, where a
+        /// name that is present can explain itself.**
+        ///
+        /// **`#[doc(hidden)]`, with the stub method, because neither is API.** The
+        /// trait exists only in a build *without* the feature, so turning the
+        /// feature on removes a public item, where features should only ever add
+        /// items. Nobody outside can implement it (it and `Rustls` are both this
+        /// crate's) or has a reason to name it, and hidden, it is no longer
+        /// documented as though it were part of the public API.
+        ///
+        /// **The lifetime parameter is load-bearing and must not be tidied away.**
+        /// A `where Self: Trait` predicate that mentions no generic parameter is
+        /// checked where the method is *defined*, so the plain form makes this
+        /// crate itself fail to compile rather than the caller. Naming a lifetime
+        /// the caller never writes defers the check to the call site, which is the
+        /// only place the message is any use.
+        #[cfg(not(feature = "webpki-roots"))]
+        #[doc(hidden)]
+        #[diagnostic::on_unimplemented(
+            message = "`Rustls::with_webpki_roots()` needs the `webpki-roots` feature of `hclient-tls-rustls`",
+            label = "this build of `hclient-tls-rustls` compiled in no root certificates",
+            note = "add it: `hclient-tls-rustls = {{ version = \"..\", features = [\"webpki-roots\"] }}`",
+            note = "or use the platform's own trust store, which is what `Client::new()` uses: `Rustls::with_platform_verifier()`, behind the `platform-verifier` feature",
+            note = "`Rustls::from_config(..)` also works and is a much larger step — it asks you to build the whole `rustls::ClientConfig`"
+        )]
+        pub trait WebpkiRootsFeature<'g> {}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Manually mutation-tested (see the task report): temporarily
-    // reverting `normalize_protocol_version`/`normalize_cipher_suite` to
-    // `format!("{v:?}")`/`format!("{:?}", s.suite())` turns exactly these
-    // two tests red — `TLSv1_3`/`TLS13_AES_128_GCM_SHA256` don't match the
-    // expected `TLSv1.3`/`TLS_AES_128_GCM_SHA256`.
-
-    #[test]
-    fn protocol_version_is_dotted_not_underscored() {
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_3).as_deref(),
-            Some("TLSv1.3"),
-            "rustls's Debug prints TLSv1_3 (underscore) — the registry form is dotted"
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_2).as_deref(),
-            Some("TLSv1.2")
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_1).as_deref(),
-            Some("TLSv1.1")
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_0).as_deref(),
-            Some("TLSv1.0")
-        );
-    }
-
-    #[test]
-    fn protocol_version_outside_tls_family_is_none_not_a_guess() {
-        // Neither SSL, nor DTLS, nor an unrecognized ordinal — the rustls
-        // client never negotiates any of these; the arm guards the
-        // `#[non_exhaustive]` enum against a future extension, not a case
-        // observed today.
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::SSLv3),
-            None
-        );
-        assert_eq!(
-            normalize_protocol_version(rustls::ProtocolVersion::Unknown(0xABCD)),
-            None
-        );
-    }
-
-    #[test]
-    fn cipher_suite_strips_the_tls13_version_infix() {
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::TLS13_AES_128_GCM_SHA256).as_deref(),
-            Some("TLS_AES_128_GCM_SHA256"),
-            "rustls's Debug prints TLS13_AES_128_GCM_SHA256 — the IANA registry name has no version infix"
-        );
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256).as_deref(),
-            Some("TLS_CHACHA20_POLY1305_SHA256")
-        );
-    }
-
-    #[test]
-    fn cipher_suite_tls12_name_already_matches_iana_unchanged() {
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
-                .as_deref(),
-            Some("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
-        );
-    }
-
-    #[test]
-    fn cipher_suite_unrecognised_by_the_provider_is_none_not_debug_passthrough() {
-        // `CipherSuite::Unknown(_)` is a variant with no registry name at
-        // all; `Debug` would print `CipherSuite(0x9999)`, which is
-        // neither a valid IANA name nor an honest `None`.
-        assert_eq!(
-            normalize_cipher_suite(rustls::CipherSuite::Unknown(0x9999)),
-            None
-        );
-    }
-
-    /// **The TCP half of the session-resumption seam reaches the config
-    /// this connector hands out.**
-    ///
-    /// In here rather than in `tests/session_store.rs` because
-    /// `config_for` is private: what the seam promises is that the store
-    /// a caller installed is the one rustls consults, and the only public
-    /// route to that is a real handshake. The QUIC half's assertion *is*
-    /// an integration test, because `quic_client_config` is on the public
-    /// trait — so between them both halves are asserted from wherever
-    /// they are reachable.
-    #[test]
-    fn the_tcp_path_uses_the_store_the_caller_installed() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        #[derive(Debug, Default)]
-        struct Counting(Arc<AtomicUsize>);
-        impl rustls::client::ClientSessionStore for Counting {
-            fn set_kx_hint(
-                &self,
-                _: rustls::pki_types::ServerName<'static>,
-                _: rustls::NamedGroup,
-            ) {
-            }
-            fn kx_hint(&self, _: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                None
-            }
-            fn set_tls12_session(
-                &self,
-                _: rustls::pki_types::ServerName<'static>,
-                _: rustls::client::Tls12ClientSessionValue,
-            ) {
-            }
-            fn tls12_session(
-                &self,
-                _: &rustls::pki_types::ServerName<'_>,
-            ) -> Option<rustls::client::Tls12ClientSessionValue> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                None
-            }
-            fn remove_tls12_session(&self, _: &rustls::pki_types::ServerName<'_>) {}
-            fn insert_tls13_ticket(
-                &self,
-                _: rustls::pki_types::ServerName<'static>,
-                _: rustls::client::Tls13ClientSessionValue,
-            ) {
-            }
-            fn take_tls13_ticket(
-                &self,
-                _: &rustls::pki_types::ServerName<'_>,
-            ) -> Option<rustls::client::Tls13ClientSessionValue> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                None
+        #[cfg(not(feature = "webpki-roots"))]
+        impl Rustls {
+            /// Not available in this build: it needs the `webpki-roots` feature.
+            /// Present only so that a call names the feature in its error.
+            #[doc(hidden)]
+            pub fn with_webpki_roots<'g>() -> Self
+            where
+                Self: WebpkiRootsFeature<'g>,
+            {
+                unreachable!(
+                    "`Rustls::with_webpki_roots` has an unsatisfiable bound; no call to it compiles"
+                )
             }
         }
 
-        let asked = Arc::new(AtomicUsize::new(0));
-        // `from_config` rather than a trust-store constructor: both of
-        // those need a feature, and this test is about the store.
-        let c = Rustls::from_config(Arc::new(
-            rustls::ClientConfig::builder()
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_no_client_auth(),
-        ))
-        .with_session_store(Arc::new(Counting(Arc::clone(&asked))));
-
-        let cfg = c.config_for(&[], None).expect("a config for no ALPN");
-        let name = rustls::pki_types::ServerName::try_from("example.com").expect("a name");
-        let _ = rustls::ClientConnection::new(cfg, name).expect("a client connection");
-
-        assert!(
-            asked.load(Ordering::Relaxed) >= 1,
-            "the handshake consulted the caller's store rather than a default"
-        );
+        Handshaking::driving(TlsStream::new(io, conn))
     }
 }
 
@@ -1177,63 +1106,166 @@ where
     }
 }
 
-// Maintainer notes (not rendered):
-//
-// ACT, the first consumer to port onto this workspace, reported that
-// calling the constructor without the feature produced an error whose
-// *suggestion* pointed at `Rustls::from_config` — a correct name, and a
-// far bigger detour than "turn the feature on".
-/// The stand-in for [`Rustls::with_webpki_roots`] in a build without the
-/// `webpki-roots` feature.
-///
-/// Calling the constructor without the feature would otherwise produce
-/// an error whose *suggestion* points at `Rustls::from_config` — a
-/// correct name, and a far bigger detour than "turn the feature on". A
-/// missing method has no way to say why it is missing, so rustc offers
-/// the nearest name it can see, and the nearest name here is the
-/// general-purpose escape hatch.
-///
-/// This is [`crate::Rustls::with_webpki_roots`] existing anyway, with an
-/// unsatisfiable bound carrying the message. Same shape as `hclient`'s
-/// `Client::new()` under a build with no `default-transport`, and for the
-/// same reason: **a name that is absent can only be guessed at, where a
-/// name that is present can explain itself.**
-///
-/// **`#[doc(hidden)]`, with the stub method, because neither is API.** The
-/// trait exists only in a build *without* the feature, so turning the
-/// feature on removes a public item, where features should only ever add
-/// items. Nobody outside can implement it (it and `Rustls` are both this
-/// crate's) or has a reason to name it, and hidden, it is no longer
-/// documented as though it were part of the public API.
-///
-/// **The lifetime parameter is load-bearing and must not be tidied away.**
-/// A `where Self: Trait` predicate that mentions no generic parameter is
-/// checked where the method is *defined*, so the plain form makes this
-/// crate itself fail to compile rather than the caller. Naming a lifetime
-/// the caller never writes defers the check to the call site, which is the
-/// only place the message is any use.
-#[cfg(not(feature = "webpki-roots"))]
-#[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "`Rustls::with_webpki_roots()` needs the `webpki-roots` feature of `hclient-tls-rustls`",
-    label = "this build of `hclient-tls-rustls` compiled in no root certificates",
-    note = "add it: `hclient-tls-rustls = {{ version = \"..\", features = [\"webpki-roots\"] }}`",
-    note = "or use the platform's own trust store, which is what `Client::new()` uses: `Rustls::with_platform_verifier()`, behind the `platform-verifier` feature",
-    note = "`Rustls::from_config(..)` also works and is a much larger step — it asks you to build the whole `rustls::ClientConfig`"
-)]
-pub trait WebpkiRootsFeature<'g> {}
+#[cfg(test)]
+mod tests {
+    // `ClientConfig::builder()` relies on the process default; this crate
+    // links exactly one provider (ring), so the deprecated constructor is
+    // still the honest shorthand here.
+    #![allow(
+        deprecated,
+        reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+    )]
+    use super::*;
 
-#[cfg(not(feature = "webpki-roots"))]
-impl Rustls {
-    /// Not available in this build: it needs the `webpki-roots` feature.
-    /// Present only so that a call names the feature in its error.
-    #[doc(hidden)]
-    pub fn with_webpki_roots<'g>() -> Self
-    where
-        Self: WebpkiRootsFeature<'g>,
-    {
-        unreachable!(
-            "`Rustls::with_webpki_roots` has an unsatisfiable bound; no call to it compiles"
-        )
+    // Manually mutation-tested (see the task report): temporarily
+    // reverting `normalize_protocol_version`/`normalize_cipher_suite` to
+    // `format!("{v:?}")`/`format!("{:?}", s.suite())` turns exactly these
+    // two tests red — `TLSv1_3`/`TLS13_AES_128_GCM_SHA256` don't match the
+    // expected `TLSv1.3`/`TLS_AES_128_GCM_SHA256`.
+
+    #[test]
+    fn protocol_version_is_dotted_not_underscored() {
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_3).as_deref(),
+            Some("TLSv1.3"),
+            "rustls's Debug prints TLSv1_3 (underscore) — the registry form is dotted"
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_2).as_deref(),
+            Some("TLSv1.2")
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_1).as_deref(),
+            Some("TLSv1.1")
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::TLSv1_0).as_deref(),
+            Some("TLSv1.0")
+        );
+    }
+
+    #[test]
+    fn protocol_version_outside_tls_family_is_none_not_a_guess() {
+        // Neither SSL, nor DTLS, nor an unrecognized ordinal — the rustls
+        // client never negotiates any of these; the arm guards the
+        // `#[non_exhaustive]` enum against a future extension, not a case
+        // observed today.
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::SSLv3),
+            None
+        );
+        assert_eq!(
+            normalize_protocol_version(rustls::ProtocolVersion::Unknown(0xABCD)),
+            None
+        );
+    }
+
+    #[test]
+    fn cipher_suite_strips_the_tls13_version_infix() {
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::TLS13_AES_128_GCM_SHA256).as_deref(),
+            Some("TLS_AES_128_GCM_SHA256"),
+            "rustls's Debug prints TLS13_AES_128_GCM_SHA256 — the IANA registry name has no version infix"
+        );
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256).as_deref(),
+            Some("TLS_CHACHA20_POLY1305_SHA256")
+        );
+    }
+
+    #[test]
+    fn cipher_suite_tls12_name_already_matches_iana_unchanged() {
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
+                .as_deref(),
+            Some("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
+        );
+    }
+
+    #[test]
+    fn cipher_suite_unrecognised_by_the_provider_is_none_not_debug_passthrough() {
+        // `CipherSuite::Unknown(_)` is a variant with no registry name at
+        // all; `Debug` would print `CipherSuite(0x9999)`, which is
+        // neither a valid IANA name nor an honest `None`.
+        assert_eq!(
+            normalize_cipher_suite(rustls::CipherSuite::Unknown(0x9999)),
+            None
+        );
+    }
+
+    /// **The TCP half of the session-resumption seam reaches the config
+    /// this connector hands out.**
+    ///
+    /// In here rather than in `tests/session_store.rs` because
+    /// `config_for` is private: what the seam promises is that the store
+    /// a caller installed is the one rustls consults, and the only public
+    /// route to that is a real handshake. The QUIC half's assertion *is*
+    /// an integration test, because `quic_client_config` is on the public
+    /// trait — so between them both halves are asserted from wherever
+    /// they are reachable.
+    #[test]
+    fn the_tcp_path_uses_the_store_the_caller_installed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug, Default)]
+        struct Counting(Arc<AtomicUsize>);
+        impl rustls::client::ClientSessionStore for Counting {
+            fn set_kx_hint(
+                &self,
+                _: rustls::pki_types::ServerName<'static>,
+                _: rustls::NamedGroup,
+            ) {
+            }
+            fn kx_hint(&self, _: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            fn set_tls12_session(
+                &self,
+                _: rustls::pki_types::ServerName<'static>,
+                _: rustls::client::Tls12ClientSessionValue,
+            ) {
+            }
+            fn tls12_session(
+                &self,
+                _: &rustls::pki_types::ServerName<'_>,
+            ) -> Option<rustls::client::Tls12ClientSessionValue> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            fn remove_tls12_session(&self, _: &rustls::pki_types::ServerName<'_>) {}
+            fn insert_tls13_ticket(
+                &self,
+                _: rustls::pki_types::ServerName<'static>,
+                _: rustls::client::Tls13ClientSessionValue,
+            ) {
+            }
+            fn take_tls13_ticket(
+                &self,
+                _: &rustls::pki_types::ServerName<'_>,
+            ) -> Option<rustls::client::Tls13ClientSessionValue> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        // `from_config` rather than a trust-store constructor: both of
+        // those need a feature, and this test is about the store.
+        let c = Rustls::from_config(Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth(),
+        ))
+        .with_session_store(Arc::new(Counting(Arc::clone(&asked))));
+
+        let cfg = c.config_for(&[], None).expect("a config for no ALPN");
+        let name = rustls::pki_types::ServerName::try_from("example.com").expect("a name");
+        let _ = rustls::ClientConnection::new(cfg, name).expect("a client connection");
+
+        assert!(
+            asked.load(Ordering::Relaxed) >= 1,
+            "the handshake consulted the caller's store rather than a default"
+        );
     }
 }

@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! Two properties of `Rustls::connect` and `TlsStream::poll_read`, both
 //! verified in this tree.
 //!
@@ -36,7 +43,9 @@ async fn close_notify_without_a_raw_tcp_close_resolves_as_clean_eof_not_a_hang()
     let key_der = cert.signing_key.serialize_der();
     let ca_der = cert_der.clone();
 
-    let server_cfg = rustls::ServerConfig::builder()
+    let server_cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![cert_der.into()],
@@ -86,7 +95,9 @@ async fn close_notify_without_a_raw_tcp_close_resolves_as_clean_eof_not_a_hang()
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca_der.into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg));
@@ -142,7 +153,9 @@ async fn handshake_against_a_silent_peer_has_no_internal_bound_by_design() {
     });
 
     let roots = rustls::RootCertStore::empty();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg));
@@ -169,4 +182,12 @@ async fn handshake_against_a_silent_peer_has_no_internal_bound_by_design() {
          if this assertion fails, something now bounds the handshake internally and this test \
          (and its doc comment) needs updating to match"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

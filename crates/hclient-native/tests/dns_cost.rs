@@ -90,7 +90,9 @@ type Selector = Native<TokioHandle, hclient_tls_rustls::Rustls, FakeDns>;
 /// An empty trust store: nothing here completes a handshake, and the two
 /// arms that reach a real server bring their own.
 fn tls() -> hclient_tls_rustls::Rustls {
-    let cfg = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     hclient_tls_rustls::Rustls::from_config(Arc::new(cfg))
@@ -265,4 +267,12 @@ async fn a_resolver_that_cannot_ask_is_still_never_asked_and_still_reaches_quic(
     assert_eq!(dns.svcb_lookups(), 0);
     assert_eq!(pair.tcp_answered(), 1);
     assert_eq!(pair.quic_answered(), 1, "advertised onto QUIC with no DNS");
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

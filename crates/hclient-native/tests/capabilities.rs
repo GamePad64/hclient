@@ -44,7 +44,9 @@ impl rustls::client::ResolvesClientCert for HasCerts {
 
 /// The same backend as [`tls`], differing in the one field under test.
 fn tls_with_client_cert() -> Rustls {
-    let mut cfg = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let mut cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     cfg.client_auth_cert_resolver = Arc::new(HasCerts);
@@ -52,7 +54,9 @@ fn tls_with_client_cert() -> Rustls {
 }
 
 fn tls() -> Rustls {
-    let cfg = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     Rustls::from_config(Arc::new(cfg))
@@ -293,4 +297,12 @@ async fn a_client_certificate_is_reported_by_both_stacks_and_by_the_pair() {
         pair.capabilities().client_certs,
         "and the conjunction, which is only true because neither member is a constant"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

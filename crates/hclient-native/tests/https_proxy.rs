@@ -34,7 +34,9 @@ fn identity(name: &str) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
 
 fn acceptor(name: &str) -> (tokio_rustls::TlsAcceptor, CertificateDer<'static>) {
     let (cert, key) = identity(name);
-    let mut cfg = rustls::ServerConfig::builder()
+    let mut cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert.clone()], key)
         .expect("cert and key match");
@@ -167,7 +169,9 @@ fn rustls_trusting(certs: &[CertificateDer<'static>]) -> hclient_tls_rustls::Rus
         roots.add(c.clone()).expect("a DER certificate");
     }
     hclient_tls_rustls::Rustls::from_config(Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ))
@@ -395,4 +399,12 @@ fn an_external_filter_gets_tls_to_its_proxy_through_the_erased_context() {
         origin_sni.recv_timeout(BOUND).expect("greeted"),
         "localhost"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

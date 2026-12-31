@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! The layering decision behind `pump_incoming`/`poll_read` in
 //! `src/stream.rs` — an unclean TCP close
 //! (no `close_notify`) is now surfaced to the caller as a real
@@ -69,7 +76,9 @@ fn spawn_response_server(response_head: String, body: &'static [u8]) -> (SocketA
     let key_der = cert.signing_key.serialize_der();
     let ca_der = cert_der.clone();
 
-    let server_cfg = rustls::ServerConfig::builder()
+    let server_cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![cert_der.into()],
@@ -135,7 +144,9 @@ fn spawn_response_server(response_head: String, body: &'static [u8]) -> (SocketA
 async fn fetch_body(addr: SocketAddr, ca_der: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca_der.into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg));
@@ -238,7 +249,9 @@ async fn close_notify_and_a_bare_fin_are_observably_different_at_the_stream_leve
         let cert_der = cert.cert.der().to_vec();
         let key_der = cert.signing_key.serialize_der();
         let ca_der = cert_der.clone();
-        let server_cfg = rustls::ServerConfig::builder()
+        let server_cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert_der.into()],
@@ -273,7 +286,9 @@ async fn close_notify_and_a_bare_fin_are_observably_different_at_the_stream_leve
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca_der.into()).unwrap();
-        let cfg = rustls::ClientConfig::builder()
+        let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tls = Rustls::from_config(Arc::new(cfg));
@@ -310,4 +325,12 @@ async fn close_notify_and_a_bare_fin_are_observably_different_at_the_stream_leve
         std::io::ErrorKind::UnexpectedEof,
         "expected rustls's own unclean-closure signal, got {err:?}"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

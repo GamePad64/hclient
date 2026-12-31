@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! What the server asked for, when it asked for a client certificate.
 //!
 //! rustls hands the `CertificateRequest`'s contents to a
@@ -81,7 +88,9 @@ fn spawn_asking(client_ca: &[u8]) -> (SocketAddr, Vec<u8>) {
         .build()
         .unwrap();
 
-    let mut cfg = rustls::ServerConfig::builder()
+    let mut cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(
             vec![cert_der.clone().into()],
@@ -138,7 +147,9 @@ async fn handshake(addr: SocketAddr, tls: Rustls) -> TlsInfo {
 fn trusting(server_ca: &[u8]) -> rustls::ClientConfig {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(server_ca.to_vec().into()).unwrap();
-    rustls::ClientConfig::builder()
+    rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth()
 }
@@ -207,7 +218,9 @@ async fn a_certificate_that_was_sent_is_reported_as_answered() {
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(server_ca.clone().into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_client_auth_cert(ca.issued_chain, ca.issued_key)
         .unwrap();
@@ -224,4 +237,12 @@ async fn a_certificate_that_was_sent_is_reported_as_answered() {
     // The wrap must not change what is sent — the pair with the test
     // above is what says `Recording` observes rather than intervenes.
     assert_eq!(asked.authority_names.len(), 1);
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }
