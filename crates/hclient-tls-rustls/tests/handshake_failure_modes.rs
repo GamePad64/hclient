@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! Two handshake failure modes beyond
 //! `rejects_an_untrusted_certificate` (`tests/handshake.rs`). Both PASS
 //! against unmodified code (this is a coverage gap,
@@ -19,7 +26,9 @@ async fn name_mismatch_is_reported_as_tls_with_a_distinguishing_source() {
     let (addr, ca_der) = server::spawn_tls_echo(); // cert is issued for "localhost"
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca_der.into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg));
@@ -119,7 +128,9 @@ where
         .expect("the server thread must reach its accept loop");
 
     let roots = rustls::RootCertStore::empty();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg));
@@ -261,4 +272,12 @@ async fn peer_resetting_mid_handshake_is_reported_as_tls_not_a_hang() {
         ),
         "expected a reset-shaped source error, got {kind:?} from: {err}"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

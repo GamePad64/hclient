@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! ECH is refused, and the refusal is measured on the wire.
 //!
 //! # Why the observer is a socket rather than an error
@@ -79,7 +86,9 @@ async fn connect_with(
     // and a constructor that needs no feature keeps this file building in
     // every feature setting.
     let tls = Rustls::from_config(std::sync::Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth(),
     ));
@@ -168,7 +177,9 @@ fn the_quic_path_refuses_ech_as_well() {
     use hclient_tls::quic::{QuicTlsConnect, QuicTlsRequest};
 
     let tls = Rustls::from_config(std::sync::Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth(),
     ));
@@ -180,4 +191,12 @@ fn the_quic_path_refuses_ech_as_well() {
 
     tls.quic_client_config(QuicTlsRequest::new(&[b"h3"]))
         .expect("without ECH the same request builds");
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

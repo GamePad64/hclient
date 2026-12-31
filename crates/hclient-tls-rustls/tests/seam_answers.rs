@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! What this backend answers to every question the two seams ask of it —
 //! each defaulted member it overrides, each one it deliberately inherits,
 //! and the wrapper it puts round every config.
@@ -22,14 +29,18 @@ fn no_roots() -> rustls::RootCertStore {
 }
 
 fn without_a_certificate() -> rustls::ClientConfig {
-    rustls::ClientConfig::builder()
+    rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(no_roots())
         .with_no_client_auth()
 }
 
 fn with_a_certificate() -> rustls::ClientConfig {
     let cert = rcgen::generate_simple_self_signed(vec!["client.invalid".into()]).unwrap();
-    rustls::ClientConfig::builder()
+    rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(no_roots())
         .with_client_auth_cert(
             vec![cert.cert.der().clone()],
@@ -185,4 +196,12 @@ async fn the_recording_wrapper_keeps_a_raw_public_key_resolver_raw() {
         announced_client_cert_types(without_a_certificate()).await,
         None
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

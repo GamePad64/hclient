@@ -239,6 +239,14 @@ jobs:
           # this marker turns "no nightly here" into a failure.
           HCLIENT_REQUIRE_NIGHTLY: "1"
           HCLIENT_REQUIRE_WASMTIME: "1"
+        run: just check-wasip3
+      - shell: bash
+        env:
+          # As in `fuzz-smoke`: `rust-toolchain.toml` pins stable and the
+          # target is nightly-only, so the recipe sets RUSTUP_TOOLCHAIN and
+          # this marker turns "no nightly here" into a failure.
+          HCLIENT_REQUIRE_NIGHTLY: "1"
+          HCLIENT_REQUIRE_WASMTIME: "1"
         run: just test-wasip3
 
   # A stable crate that moves the major of a dependency it exposes, without

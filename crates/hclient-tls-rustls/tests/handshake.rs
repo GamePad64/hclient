@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! This test brings up a real TLS server on rustls and checks that our
 //! adapter drives the handshake to completion and pushes bytes both ways.
 
@@ -36,7 +43,9 @@ async fn completes_handshake_and_echoes() {
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca_der.into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
 
@@ -116,7 +125,17 @@ fn trusting_someone_else() -> rustls::ClientConfig {
         rcgen::generate_simple_self_signed(vec!["someone-else.invalid".into()]).unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(unrelated.cert.der().clone()).unwrap();
-    rustls::ClientConfig::builder()
+    rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth()
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

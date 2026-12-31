@@ -81,7 +81,9 @@ fn identity() -> (
 fn client_tls(cert: &rustls::pki_types::CertificateDer<'static>) -> Tls {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.clone()).expect("a DER certificate");
-    let cfg = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     hclient_tls_rustls::Rustls::from_config(Arc::new(cfg))
@@ -203,7 +205,9 @@ fn start_tcp(
     let answered = Arc::new(AtomicUsize::new(0));
     let (a, b) = (accepted.clone(), answered.clone());
 
-    let mut tls = rustls::ServerConfig::builder()
+    let mut tls = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .expect("the cert and key were made together");
@@ -270,7 +274,9 @@ fn start_quic(
     let answered = Arc::new(AtomicUsize::new(0));
     let counter = answered.clone();
 
-    let mut tls = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let mut tls = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .expect("the cert and key were made together");
@@ -940,4 +946,12 @@ where
             return "none";
         }
     }
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! A label this backend has not got is a **refusal**, never a connection
 //! with the default identity.
 //!
@@ -20,7 +27,9 @@ fn empty_client_config() -> rustls::ClientConfig {
     let (_addr, ca) = server::spawn_tls_echo();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.into()).unwrap();
-    rustls::ClientConfig::builder()
+    rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth()
 }
@@ -30,7 +39,9 @@ async fn an_unregistered_label_is_refused_before_the_handshake() {
     let (addr, ca) = server::spawn_tls_echo();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg));
@@ -61,7 +72,9 @@ async fn a_registered_label_still_connects() {
     let (addr, ca) = server::spawn_tls_echo();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg.clone())).with_identity("corp", Arc::new(cfg));
@@ -181,10 +194,14 @@ async fn a_registered_label_is_the_config_the_handshake_uses() {
     let (addr, ca) = server::spawn_tls_echo();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.into()).unwrap();
-    let trusting = rustls::ClientConfig::builder()
+    let trusting = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let trusting_nothing = rustls::ClientConfig::builder()
+    let trusting_nothing = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     let tls =
@@ -209,4 +226,12 @@ async fn a_registered_label_is_the_config_the_handshake_uses() {
     tls.connect(dial().await, TlsRequest::new("localhost", &[b"http/1.1"]))
         .await
         .expect_err("the default config trusts nothing");
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -101,13 +101,18 @@ fn spawn_tls_server() -> (std::net::SocketAddr, Vec<u8>) {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
         .expect("self-signed certificate");
     let der = cert.cert.der().to_vec();
-    let cfg = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![der.clone().into()],
-            rustls_pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into()),
-        )
-        .expect("server config");
+    let cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        #[allow(deprecated, reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships")]
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![der.clone().into()],
+        rustls_pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into()),
+    )
+    .expect("server config");
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("local_addr");

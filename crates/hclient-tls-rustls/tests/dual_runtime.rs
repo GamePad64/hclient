@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! The central claim, on a real TLS handshake rather than at the
 //! trait-contract level: `TlsConnect` is typed on
 //! `futures_io::{AsyncRead, AsyncWrite}` plus `hclient_rt::Shutdown`, not
@@ -27,7 +34,9 @@ mod server;
 async fn handshake_and_echo<R: TcpConnect>(rt: R, addr: SocketAddr, ca_der: Vec<u8>) {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca_der.into()).unwrap();
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = Rustls::from_config(Arc::new(cfg));
@@ -63,4 +72,12 @@ fn same_adapter_completes_the_handshake_over_smol() {
     use hclient_rt_smol::Smol;
     let (addr, ca_der) = server::spawn_tls_echo();
     futures_executor::block_on(handshake_and_echo(Smol, addr, ca_der));
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

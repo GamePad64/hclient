@@ -378,7 +378,9 @@ fn start_tcp(
     alt_svc: AltSvc,
     mode: Tcp,
 ) -> std::thread::JoinHandle<()> {
-    let mut tls = rustls::ServerConfig::builder()
+    let mut tls = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .expect("the cert and key were made together");
@@ -487,7 +489,9 @@ fn start_quic(
     alt_svc: AltSvc,
     mode: Quic,
 ) -> std::thread::JoinHandle<()> {
-    let mut tls = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let mut tls = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .expect("the cert and key were made together");
@@ -586,8 +590,18 @@ fn start_quic(
 pub fn client_tls(cert: &rustls::pki_types::CertificateDer<'static>) -> hclient_tls_rustls::Rustls {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.clone()).expect("a DER certificate");
-    let cfg = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     hclient_tls_rustls::Rustls::from_config(Arc::new(cfg))
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -69,7 +69,9 @@ fn identity() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
 /// end, reporting how that end arrived.
 fn server() -> (SocketAddr, CertificateDer<'static>, mpsc::Receiver<Ending>) {
     let (cert_der, key_der) = identity();
-    let mut cfg = rustls::ServerConfig::builder()
+    let mut cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der.clone()], key_der)
         .expect("the cert and key were made together");
@@ -164,7 +166,9 @@ async fn a_finished_tls_exchange_sends_close_notify() {
     let (addr, cert, endings) = server();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert).expect("the server's own certificate");
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
 
@@ -188,4 +192,12 @@ async fn a_finished_tls_exchange_sends_close_notify() {
          connection — a bare FIN is what rustls refuses to treat as a clean \
          end, because a truncation attack looks exactly like one"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

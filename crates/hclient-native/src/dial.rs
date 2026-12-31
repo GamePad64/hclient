@@ -553,6 +553,14 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[allow(
+        deprecated,
+        reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+    )]
+    fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+        std::sync::Arc::new(rustls::crypto::ring::default_provider())
+    }
+
     use super::*;
     use hclient_core::hooks::NoHooks;
     use hclient_proxy::egress::Dial as _;
@@ -642,7 +650,9 @@ mod tests {
         let rt = hclient_rt_tokio::Tokio;
         let opts = opts();
         let tls = hclient_tls_rustls::Rustls::from_config(std::sync::Arc::new(
-            rustls::ClientConfig::builder()
+            rustls::ClientConfig::builder_with_provider(ring_provider())
+                .with_safe_default_protocol_versions()
+                .expect("the ring provider supports the default protocol versions")
                 .with_root_certificates(rustls::RootCertStore::empty())
                 .with_no_client_auth(),
         ));

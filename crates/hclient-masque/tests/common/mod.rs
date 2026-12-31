@@ -298,7 +298,9 @@ fn capsule_protocol() -> http::response::Builder {
 )]
 pub async fn masque_h3() -> MasqueProxy {
     let (cert, key) = identity();
-    let mut tls = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let mut tls = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert.clone()], key)
         .expect("the cert and key were made together");
@@ -453,7 +455,9 @@ pub async fn masque_h2_without_udp() -> MasqueProxy {
 
 async fn h2_proxy(udp: bool) -> MasqueProxy {
     let (cert, key) = identity();
-    let mut tls = rustls::ServerConfig::builder()
+    let mut tls = rustls::ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert.clone()], key)
         .expect("the cert and key were made together");
@@ -650,7 +654,9 @@ pub fn trusting(servers: &[&dyn Trusted]) -> hclient_tls_rustls::Rustls {
     for s in servers {
         roots.add(s.cert().clone()).expect("a DER certificate");
     }
-    let cfg = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     hclient_tls_rustls::Rustls::from_config(Arc::new(cfg))
@@ -696,4 +702,12 @@ pub fn client_through(
     hclient::Client::builder(native_through(filter, trusting_these))
         .build()
         .expect("the client takes the transport")
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

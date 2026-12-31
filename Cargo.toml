@@ -34,7 +34,7 @@ members = ["crates/*"]
 # rather than a thing the layout forbids, and that is the honest cost of
 # the trade.
 edition      = "2024"
-rust-version = "1.99"
+rust-version = "1.101.0"
 license      = "MIT OR Apache-2.0"
 repository   = "https://github.com/GamePad64/hclient"
 
@@ -86,7 +86,7 @@ bitflags       = "2.13"
 # neither asks jiff to parse. Measured: `jiff` + `jiff-core`, `winnow`
 # alone, no build script among the three, and every one of them builds for
 # `wasm32-unknown-unknown` and `wasm32-wasip2`.
-jiff           = { version = "0.2", default-features = false, features = ["alloc"] }
+jiff           = { version = "1", default-features = false, features = ["alloc"] }
 # Hex *printing*, which two places here had hand-rolled — a digest response
 # and a multipart boundary. `alloc` alone, no build script, and both wasm
 # targets. It is deliberately not asked to do percent-encoding: `%XX` is

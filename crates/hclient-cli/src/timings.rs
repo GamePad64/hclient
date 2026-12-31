@@ -280,6 +280,81 @@ pub fn version_name(v: http::Version) -> &'static str {
     }
 }
 
+/// A [`hclient::redirect::RedirectPolicy`] that counts the hops it allows, wrapping the one
+/// the caller actually chose.
+///
+/// **`%{num_redirects}` used to be `heads - 1`, and that is wrong for
+/// every reason a second head can exist without a redirect.** A digest
+/// challenge answers `401` and the client sends again; a `425 Too Early`
+/// is replayed; a retry re-sends a hop that failed unsent. Each adds a
+/// head and no redirect, so `hc -w '%{num_redirects}' --digest` against a
+/// challenging server reported **1** for a request that went nowhere else.
+/// A cache hit is the same defect with the sign flipped.
+///
+/// So the count comes from the only place that knows: the redirect policy
+/// is asked once per `3xx` considered, and a hop happened exactly when it
+/// answered [`hclient::redirect::RedirectVerdict::Follow`]. Refusals by `Forbid`, by the hop
+/// limit, or by anything else are not counted, which is what makes the
+/// number *redirects followed* rather than *3xx seen*.
+///
+/// **The shared-counter objection does not apply here, and it is worth
+/// saying why**, because `hclient-proto`'s own doc explains at length that
+/// a policy cannot hold a hop counter: a policy lives inside `Client`'s
+/// `Arc`, shared by every clone and every request in flight, so an
+/// `AtomicU8` inside `Limit` would count for the life of the program. This
+/// one is installed with `RequestBuilder::redirect`, per request, and `hc`
+/// makes one request per invocation. The counter is therefore per
+/// operation, which is where per-request state belongs.
+#[derive(Debug)]
+pub struct Counting<P> {
+    inner: P,
+    seen: Arc<Mutex<Redirects>>,
+}
+
+/// What [`Counting`] saw. `Default` is a request that met no `3xx` at all.
+#[derive(Debug, Default, Clone)]
+pub struct Redirects {
+    /// Hops the policy allowed.
+    pub followed: u32,
+    /// Where the last `3xx` pointed, whether or not it was followed.
+    ///
+    /// curl's `%{redirect_url}` is the URL a request *would* have gone to
+    /// with `-L`, so it is populated on a refusal as well as on a hop —
+    /// which is the case a caller reaches for it in.
+    pub last_target: Option<String>,
+}
+
+impl<P> Counting<P> {
+    pub fn new(inner: P) -> (Self, Arc<Mutex<Redirects>>) {
+        let seen = Arc::new(Mutex::new(Redirects::default()));
+        (
+            Self {
+                inner,
+                seen: Arc::clone(&seen),
+            },
+            seen,
+        )
+    }
+}
+
+impl<P: hclient::redirect::RedirectPolicy> hclient::redirect::RedirectPolicy for Counting<P> {
+    fn follow(
+        &self,
+        hop: &hclient::redirect::ProposedRedirect<'_>,
+    ) -> hclient::redirect::RedirectVerdict {
+        let verdict = self.inner.follow(hop);
+        // A poisoned lock means a panic ran while it was held, which
+        // nothing here does; a lost count is better than a lost request.
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.last_target = Some(hop.to().to_string());
+            if matches!(verdict, hclient::redirect::RedirectVerdict::Follow(_)) {
+                seen.followed += 1;
+            }
+        }
+        verdict
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,80 +670,5 @@ mod tests {
         let t = rec.snapshot();
         assert_eq!(t.tcp, Duration::from_millis(7), "the first, not the last");
         assert_eq!(t.connects, 2, "and both are counted");
-    }
-}
-
-/// A [`hclient::redirect::RedirectPolicy`] that counts the hops it allows, wrapping the one
-/// the caller actually chose.
-///
-/// **`%{num_redirects}` used to be `heads - 1`, and that is wrong for
-/// every reason a second head can exist without a redirect.** A digest
-/// challenge answers `401` and the client sends again; a `425 Too Early`
-/// is replayed; a retry re-sends a hop that failed unsent. Each adds a
-/// head and no redirect, so `hc -w '%{num_redirects}' --digest` against a
-/// challenging server reported **1** for a request that went nowhere else.
-/// A cache hit is the same defect with the sign flipped.
-///
-/// So the count comes from the only place that knows: the redirect policy
-/// is asked once per `3xx` considered, and a hop happened exactly when it
-/// answered [`hclient::redirect::RedirectVerdict::Follow`]. Refusals by `Forbid`, by the hop
-/// limit, or by anything else are not counted, which is what makes the
-/// number *redirects followed* rather than *3xx seen*.
-///
-/// **The shared-counter objection does not apply here, and it is worth
-/// saying why**, because `hclient-proto`'s own doc explains at length that
-/// a policy cannot hold a hop counter: a policy lives inside `Client`'s
-/// `Arc`, shared by every clone and every request in flight, so an
-/// `AtomicU8` inside `Limit` would count for the life of the program. This
-/// one is installed with `RequestBuilder::redirect`, per request, and `hc`
-/// makes one request per invocation. The counter is therefore per
-/// operation, which is where per-request state belongs.
-#[derive(Debug)]
-pub struct Counting<P> {
-    inner: P,
-    seen: Arc<Mutex<Redirects>>,
-}
-
-/// What [`Counting`] saw. `Default` is a request that met no `3xx` at all.
-#[derive(Debug, Default, Clone)]
-pub struct Redirects {
-    /// Hops the policy allowed.
-    pub followed: u32,
-    /// Where the last `3xx` pointed, whether or not it was followed.
-    ///
-    /// curl's `%{redirect_url}` is the URL a request *would* have gone to
-    /// with `-L`, so it is populated on a refusal as well as on a hop —
-    /// which is the case a caller reaches for it in.
-    pub last_target: Option<String>,
-}
-
-impl<P> Counting<P> {
-    pub fn new(inner: P) -> (Self, Arc<Mutex<Redirects>>) {
-        let seen = Arc::new(Mutex::new(Redirects::default()));
-        (
-            Self {
-                inner,
-                seen: Arc::clone(&seen),
-            },
-            seen,
-        )
-    }
-}
-
-impl<P: hclient::redirect::RedirectPolicy> hclient::redirect::RedirectPolicy for Counting<P> {
-    fn follow(
-        &self,
-        hop: &hclient::redirect::ProposedRedirect<'_>,
-    ) -> hclient::redirect::RedirectVerdict {
-        let verdict = self.inner.follow(hop);
-        // A poisoned lock means a panic ran while it was held, which
-        // nothing here does; a lost count is better than a lost request.
-        if let Ok(mut seen) = self.seen.lock() {
-            seen.last_target = Some(hop.to().to_string());
-            if matches!(verdict, hclient::redirect::RedirectVerdict::Follow(_)) {
-                seen.followed += 1;
-            }
-        }
-        verdict
     }
 }

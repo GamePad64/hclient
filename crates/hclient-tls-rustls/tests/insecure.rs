@@ -1,3 +1,10 @@
+// `Config::builder()` relies on the process default; this crate links exactly
+// one provider (ring), so the deprecated constructor is honest shorthand here.
+#![allow(
+    deprecated,
+    reason = "the deprecated builder() relies on the process default; this crate links exactly one provider (ring)"
+)]
+
 //! `danger_accept_invalid_certs` against a server this machine has no way
 //! to verify — with the control that says the test is measuring anything.
 //!
@@ -25,7 +32,9 @@ fn verifying() -> Rustls {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(unrelated.cert.der().to_vec().into()).unwrap();
     Rustls::from_config(Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ))
@@ -115,4 +124,12 @@ fn an_insecure_config_cannot_share_a_pooled_connection_with_a_verifying_one() {
         insecure.config_id(),
         Rustls::danger_accept_invalid_certs().config_id()
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

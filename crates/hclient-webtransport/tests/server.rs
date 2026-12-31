@@ -428,10 +428,15 @@ pub fn start(opts: Options) -> Server {
     let key_der = rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der())
         .expect("the key was made with the cert");
 
-    let mut tls = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der.clone()], key_der)
-        .expect("the cert and key were made together");
+    let mut tls = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        #[allow(deprecated, reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships")]
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert_der.clone()], key_der)
+    .expect("the cert and key were made together");
     tls.alpn_protocols = vec![b"h3".to_vec()];
 
     let quic_tls = quinn::crypto::rustls::QuicServerConfig::try_from(tls)
@@ -889,9 +894,14 @@ impl VarintReader {
 pub async fn dial(server: &Server) -> quinn::Connection {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(server.cert_der.clone()).unwrap();
-    let mut tls = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        #[allow(deprecated, reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships")]
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let quic_tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
     let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();

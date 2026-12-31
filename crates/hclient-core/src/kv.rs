@@ -661,7 +661,7 @@ mod tests {
     /// store answers is, so there is nothing to drive.
     fn now_or_never<F: Future>(f: F) -> F::Output {
         use std::task::{Context, Poll, Waker};
-        let mut f = Box::pin(f);
+        let mut f = std::pin::pin!(f);
         match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(v) => v,
             Poll::Pending => panic!("this store answers `Ready`"),

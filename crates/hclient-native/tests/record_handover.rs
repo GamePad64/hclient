@@ -78,7 +78,9 @@ fn record_at(port: u16) -> SvcbEndpoint {
 /// An empty trust store: for the arms where nothing is meant to complete a
 /// handshake, and the observation is a resolver's log.
 fn untrusting_tls() -> hclient_tls_rustls::Rustls {
-    let cfg = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     hclient_tls_rustls::Rustls::from_config(Arc::new(cfg))
@@ -210,4 +212,12 @@ async fn a_record_this_transport_fetched_under_a_prefixed_name_does_not_move_the
         [format!("_{}._https.{ORIGIN}", pair.port)],
         "asked once, under the prefixed name, by this transport alone"
     );
+}
+
+#[allow(
+    deprecated,
+    reason = "ring fallback for builds without an installed process default; the PQ caveat does not apply to what this build ships"
+)]
+fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }
